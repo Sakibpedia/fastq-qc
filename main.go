@@ -76,28 +76,21 @@ func usage(tool string) {
 }
 
 type QualityReport struct {
-	Records int     `json:"records"`
-	MeanQ   float64 `json:"mean_phred"`
-	MinQ    int     `json:"min_phred"`
-	LowBases int    `json:"bases_below_q20"`
-}
-
-func quality(line string) (int, int) {
-	sum, low, min := 0, 0, 200
-	for _, c := range line {
-		q := int(c) - 33
-		sum += q
-		if q < 20 {
-			low++
-		}
-		if q < min {
-			min = q
-		}
-	}
-	if len(line) == 0 {
-		return 0, 0
-	}
-	return sum / len(line), low
+	Records            int     `json:"records"`
+	TotalBases         int     `json:"total_bases"`
+	MeanQ              float64 `json:"mean_phred"`
+	MinQ               int     `json:"min_phred"`
+	BasesBelowQ20      int     `json:"bases_below_q20"`
+	Q20Percent         float64 `json:"q20_percent"`
+	Q30Percent         float64 `json:"q30_percent"`
+	AmbiguousBases     int     `json:"ambiguous_bases"`
+	GCPercent          float64 `json:"gc_percent"`
+	MinLength          int     `json:"min_read_length"`
+	MaxLength          int     `json:"max_read_length"`
+	MeanLength         float64 `json:"mean_read_length"`
+	ReadN50            int     `json:"read_n50"`
+	DuplicateReads     int     `json:"duplicate_reads"`
+	DuplicationPercent float64 `json:"duplication_percent"`
 }
 
 func qc(path string) (QualityReport, error) {
@@ -106,23 +99,92 @@ func qc(path string) (QualityReport, error) {
 		return QualityReport{}, err
 	}
 	defer f.Close()
+
 	scanner := bufio.NewScanner(f)
-	report := QualityReport{MinQ: 200}
-	n := 0
+	scanner.Buffer(make([]byte, 64*1024), 16*1024*1024)
+	report := QualityReport{MinQ: 200, MinLength: int(^uint(0) >> 1)}
+	lengths := []int{}
+	seen := map[string]bool{}
+	lineNumber, sequence := 0, ""
+
 	for scanner.Scan() {
-		n++
-		if n%4 == 0 {
-			mean, low := quality(strings.TrimSpace(scanner.Text()))
-			report.Records++
-			report.MeanQ += float64(mean)
-			report.LowBases += low
-			if mean < report.MinQ {
-				report.MinQ = mean
+		lineNumber++
+		line := strings.TrimSpace(scanner.Text())
+		switch lineNumber % 4 {
+		case 2:
+			sequence = strings.ToUpper(line)
+			length := len(sequence)
+			lengths = append(lengths, length)
+			if length < report.MinLength {
+				report.MinLength = length
+			}
+			if length > report.MaxLength {
+				report.MaxLength = length
+			}
+			report.TotalBases += length
+			report.AmbiguousBases += strings.Count(sequence, "N")
+			report.GCPercent += float64(strings.Count(sequence, "G") + strings.Count(sequence, "C"))
+			if seen[sequence] {
+				report.DuplicateReads++
+			}
+			seen[sequence] = true
+		case 0:
+			total, q20, q30, low, min := 0, 0, 0, 0, 200
+			for _, c := range line {
+				q := int(c) - 33
+				total += q
+				if q >= 20 {
+					q20++
+				}
+				if q >= 30 {
+					q30++
+				}
+				if q < 20 {
+					low++
+				}
+				if q < min {
+					min = q
+				}
+			}
+			if len(line) > 0 {
+				report.Records++
+				report.MeanQ += float64(total) / float64(len(line))
+				report.BasesBelowQ20 += low
+				report.Q20Percent += float64(q20) / float64(len(line)) * 100
+				report.Q30Percent += float64(q30) / float64(len(line)) * 100
+				if min < report.MinQ {
+					report.MinQ = min
+				}
 			}
 		}
 	}
+
 	if report.Records > 0 {
 		report.MeanQ /= float64(report.Records)
+		report.Q20Percent /= float64(report.Records)
+		report.Q30Percent /= float64(report.Records)
+		report.MeanLength = float64(report.TotalBases) / float64(report.Records)
+		report.DuplicationPercent = float64(report.DuplicateReads) / float64(report.Records) * 100
+	}
+	if report.TotalBases > 0 {
+		report.GCPercent = report.GCPercent / float64(report.TotalBases) * 100
+	} else {
+		report.MinLength = 0
+	}
+	if len(lengths) > 0 {
+		sorted := append([]int{}, lengths...)
+		sort.Ints(sorted)
+		total, running := 0, 0
+		for _, n := range sorted {
+			total += n
+		}
+		for _, n := range sorted {
+			running += n
+			if running*2 >= total {
+				report.ReadN50 = n
+				break
+			}
+		}
 	}
 	return report, scanner.Err()
 }
