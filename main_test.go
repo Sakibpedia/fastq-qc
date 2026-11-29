@@ -23,4 +23,7 @@ func TestFastqQC(t *testing.T) {
 	if report.Q20Percent <= 0 || report.GCPercent <= 0 || report.MinQ < 0 {
 		t.Fatalf("unexpected metrics %+v", report)
 	}
+	if !report.AdapterSignal || len(report.AdapterCandidates) == 0 {
+		t.Fatal("repeated 3' adapter not detected")
+	}
 }

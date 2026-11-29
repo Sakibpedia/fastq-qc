@@ -91,6 +91,14 @@ type QualityReport struct {
 	ReadN50            int     `json:"read_n50"`
 	DuplicateReads     int     `json:"duplicate_reads"`
 	DuplicationPercent float64 `json:"duplication_percent"`
+	AdapterSignal      bool          `json:"adapter_signal"`
+	AdapterCandidates  []AdapterHit  `json:"adapter_candidates"`
+}
+
+type AdapterHit struct {
+	End     string  `json:"end_12mer"`
+	Count   int     `json:"count"`
+	Percent float64 `json:"percent_of_reads"`
 }
 
 func qc(path string) (QualityReport, error) {
@@ -105,6 +113,7 @@ func qc(path string) (QualityReport, error) {
 	report := QualityReport{MinQ: 200, MinLength: int(^uint(0) >> 1)}
 	lengths := []int{}
 	seen := map[string]bool{}
+	endCounts := map[string]int{}
 	lineNumber, sequence := 0, ""
 
 	for scanner.Scan() {
@@ -128,6 +137,13 @@ func qc(path string) (QualityReport, error) {
 				report.DuplicateReads++
 			}
 			seen[sequence] = true
+			if length >= 4 {
+				size := 12
+				if length < size {
+					size = length
+				}
+				endCounts[sequence[length-size:]]++
+			}
 		case 0:
 			total, q20, q30, low, min := 0, 0, 0, 0, 200
 			for _, c := range line {
@@ -184,6 +200,28 @@ func qc(path string) (QualityReport, error) {
 				report.ReadN50 = n
 				break
 			}
+		}
+	}
+	type pair struct {
+		key   string
+		count int
+	}
+	ranked := []pair{}
+	for key, count := range endCounts {
+		ranked = append(ranked, pair{key, count})
+	}
+	sort.Slice(ranked, func(i, j int) bool { return ranked[i].count > ranked[j].count })
+	for i, item := range ranked {
+		if i >= 5 {
+			break
+		}
+		pct := 0.0
+		if report.Records > 0 {
+			pct = float64(item.count) / float64(report.Records) * 100
+		}
+		report.AdapterCandidates = append(report.AdapterCandidates, AdapterHit{item.key, item.count, pct})
+		if pct >= 1.0 {
+			report.AdapterSignal = true
 		}
 	}
 	return report, scanner.Err()
